@@ -1,0 +1,286 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+CONFIG_FILE="/etc/texlive-arxiv/texlive-arxiv.conf"
+SHARE_DIR="/usr/share/texlive-arxiv"
+
+TLARXIV_DEFAULT_VERSION=2025
+TLARXIV_ROOT="/opt/texlive-arxiv"
+TLARXIV_REPOSITORY_TEMPLATE="https://ftp.math.utah.edu/pub/tex/historic/systems/texlive/{version}/tlnet-final"
+TLARXIV_PROFILE="${SHARE_DIR}/profiles/texlive-arxiv-full.profile.in"
+
+if [[ -r "$CONFIG_FILE" ]]; then
+  # shellcheck source=/etc/texlive-arxiv/texlive-arxiv.conf
+  source "$CONFIG_FILE"
+fi
+
+usage() {
+  cat <<'EOF'
+Usage:
+  texlive-arxiv install [--version YEAR] [--repository URL] [--force]
+  texlive-arxiv use YEAR
+  texlive-arxiv list
+  texlive-arxiv uninstall YEAR [--force]
+  texlive-arxiv env
+  texlive-arxiv path
+  texlive-arxiv help
+
+Commands:
+  install     Install a versioned TeX Live tree under /opt/texlive-arxiv.
+  use         Point /opt/texlive-arxiv/current at an installed version.
+  list        Show installed versions and the current selection.
+  uninstall   Remove one installed version, refusing to remove current unless forced.
+  env         Print shell exports for the current TeX Live tree.
+  path        Print the current TeX Live bin directory.
+
+Typical shell setup:
+  eval "$(texlive-arxiv env)"
+EOF
+}
+
+die() {
+  printf 'texlive-arxiv: %s\n' "$*" >&2
+  exit 1
+}
+
+need_root() {
+  [[ ${EUID:-$(id -u)} -eq 0 ]] || die "this command must be run as root"
+}
+
+is_year() {
+  [[ "${1:-}" =~ ^20[0-9][0-9]$ ]]
+}
+
+version_dir() {
+  printf '%s/versions/%s\n' "$TLARXIV_ROOT" "$1"
+}
+
+current_link() {
+  printf '%s/current\n' "$TLARXIV_ROOT"
+}
+
+repository_for() {
+  local version=$1
+  printf '%s\n' "${TLARXIV_REPOSITORY_TEMPLATE//\{version\}/$version}"
+}
+
+current_target() {
+  local link
+  link=$(current_link)
+  if [[ -L "$link" ]]; then
+    readlink -f "$link"
+  fi
+}
+
+bin_dir_for() {
+  local dir=$1
+  local found
+  found=$(find "$dir/bin" -mindepth 1 -maxdepth 1 -type d -name '*-linux' 2>/dev/null | sort | head -n1 || true)
+  [[ -n "$found" ]] || return 1
+  printf '%s\n' "$found"
+}
+
+require_installed_version() {
+  local version=$1 dir
+  is_year "$version" || die "invalid version '$version'; expected a year such as 2025"
+  dir=$(version_dir "$version")
+  [[ -d "$dir" ]] || die "TeX Live $version is not installed at $dir"
+}
+
+render_profile() {
+  local texdir=$1 output=$2
+  [[ -r "$TLARXIV_PROFILE" ]] || die "profile template not found: $TLARXIV_PROFILE"
+  sed "s|__TEXDIR__|$texdir|g" "$TLARXIV_PROFILE" > "$output"
+}
+
+download_installer() {
+  local workdir=$1 repository=$2
+  local archive="$workdir/install-tl-unx.tar.gz"
+  local installer_url="${repository%/}/install-tl-unx.tar.gz"
+
+  if ! wget -O "$archive" "$installer_url"; then
+    printf 'Could not download %s; falling back to the current CTAN installer.\n' "$installer_url" >&2
+    wget -O "$archive" "https://mirror.ctan.org/systems/texlive/tlnet/install-tl-unx.tar.gz"
+  fi
+
+  tar -xzf "$archive" -C "$workdir"
+  find "$workdir" -mindepth 1 -maxdepth 1 -type d -name 'install-tl-*' | sort | tail -n1
+}
+
+cmd_install() {
+  need_root
+
+  local version=$TLARXIV_DEFAULT_VERSION
+  local repository=''
+  local force=0
+
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --version)
+        [[ $# -ge 2 ]] || die "--version needs a year"
+        version=$2
+        shift 2
+        ;;
+      --repository)
+        [[ $# -ge 2 ]] || die "--repository needs a URL or path"
+        repository=$2
+        shift 2
+        ;;
+      --force)
+        force=1
+        shift
+        ;;
+      *)
+        die "unknown install option: $1"
+        ;;
+    esac
+  done
+
+  is_year "$version" || die "invalid version '$version'; expected a year such as 2025"
+  [[ -n "$repository" ]] || repository=$(repository_for "$version")
+
+  local texdir workdir profile installer_dir install_tl
+  texdir=$(version_dir "$version")
+  workdir=$(mktemp -d "${TMPDIR:-/tmp}/texlive-arxiv.XXXXXX")
+  trap 'rm -rf "$workdir"' EXIT
+
+  mkdir -p "$TLARXIV_ROOT/versions"
+  if [[ -e "$texdir" && $force -ne 1 ]]; then
+    die "$texdir already exists; use --force only if you want install-tl to reuse it"
+  fi
+
+  profile="$workdir/texlive-arxiv.profile"
+  render_profile "$texdir" "$profile"
+  installer_dir=$(download_installer "$workdir" "$repository")
+  install_tl="$installer_dir/install-tl"
+
+  printf 'Installing TeX Live %s into %s\n' "$version" "$texdir"
+  printf 'Repository: %s\n' "$repository"
+  perl "$install_tl" -profile "$profile" -repository "$repository"
+
+  cmd_use "$version"
+}
+
+cmd_use() {
+  need_root
+  [[ $# -eq 1 ]] || die "use expects exactly one version"
+
+  local version=$1 dir link
+  require_installed_version "$version"
+  dir=$(version_dir "$version")
+  link=$(current_link)
+
+  mkdir -p "$TLARXIV_ROOT"
+  ln -sfn "$dir" "$link.tmp"
+  mv -Tf "$link.tmp" "$link"
+  printf 'Current TeX Live is now %s -> %s\n' "$link" "$dir"
+}
+
+cmd_list() {
+  local versions_dir="$TLARXIV_ROOT/versions"
+  local current=''
+  current=$(current_target || true)
+
+  printf 'Root: %s\n' "$TLARXIV_ROOT"
+  if [[ -n "$current" ]]; then
+    printf 'Current: %s\n' "$current"
+  else
+    printf 'Current: none\n'
+  fi
+
+  if [[ ! -d "$versions_dir" ]]; then
+    printf 'Installed versions: none\n'
+    return 0
+  fi
+
+  printf 'Installed versions:\n'
+  local found=0 dir marker
+  while IFS= read -r dir; do
+    found=1
+    marker=' '
+    [[ "$(readlink -f "$dir")" == "$current" ]] && marker='*'
+    printf '  %s %s\n' "$marker" "${dir##*/}"
+  done < <(find "$versions_dir" -mindepth 1 -maxdepth 1 -type d | sort)
+
+  [[ $found -eq 1 ]] || printf '  none\n'
+}
+
+cmd_uninstall() {
+  need_root
+  local version='' force=0
+
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --force)
+        force=1
+        shift
+        ;;
+      *)
+        [[ -z "$version" ]] || die "uninstall expects one version"
+        version=$1
+        shift
+        ;;
+    esac
+  done
+
+  [[ -n "$version" ]] || die "uninstall expects one version"
+  require_installed_version "$version"
+
+  local dir current
+  dir=$(version_dir "$version")
+  current=$(current_target || true)
+
+  if [[ "$(readlink -f "$dir")" == "$current" && $force -ne 1 ]]; then
+    die "refusing to uninstall the current version; switch first or pass --force"
+  fi
+
+  case "$(readlink -f "$dir")" in
+    "$TLARXIV_ROOT"/versions/*) ;;
+    *) die "refusing to remove unexpected path: $dir" ;;
+  esac
+
+  local was_current=0
+  [[ "$(readlink -f "$dir")" == "$current" ]] && was_current=1
+
+  rm -rf --one-file-system "$dir"
+  if [[ $was_current -eq 1 ]]; then
+    rm -f "$(current_link)"
+  fi
+  printf 'Removed %s\n' "$dir"
+}
+
+cmd_env() {
+  local link bin
+  link=$(current_link)
+  [[ -d "$link" ]] || die "no current TeX Live selected; run texlive-arxiv use YEAR"
+  bin=$(bin_dir_for "$link") || die "could not find a TeX Live linux bin directory under $link/bin"
+  printf 'export PATH=%q:"$PATH"\n' "$bin"
+  printf 'export MANPATH=%q:"${MANPATH:-}"\n' "$link/texmf-dist/doc/man"
+  printf 'export INFOPATH=%q:"${INFOPATH:-}"\n' "$link/texmf-dist/doc/info"
+}
+
+cmd_path() {
+  local link bin
+  link=$(current_link)
+  [[ -d "$link" ]] || die "no current TeX Live selected; run texlive-arxiv use YEAR"
+  bin=$(bin_dir_for "$link") || die "could not find a TeX Live linux bin directory under $link/bin"
+  printf '%s\n' "$bin"
+}
+
+main() {
+  local command=${1:-help}
+  [[ $# -gt 0 ]] && shift || true
+
+  case "$command" in
+    install) cmd_install "$@" ;;
+    use|switch) cmd_use "$@" ;;
+    list|ls) cmd_list "$@" ;;
+    uninstall|remove|rm) cmd_uninstall "$@" ;;
+    env) cmd_env "$@" ;;
+    path) cmd_path "$@" ;;
+    help|-h|--help) usage ;;
+    *) die "unknown command: $command" ;;
+  esac
+}
+
+main "$@"

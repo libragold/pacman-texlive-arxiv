@@ -1,0 +1,10 @@
+*.pkg.tar.*
+*.pkg.tar.*.sig
+*.src.tar.*
+pkg/
+src/
+texlive-arxiv-*.log
+*.log
+*.tar.gz
+*.tar.xz
+*.tar.zst

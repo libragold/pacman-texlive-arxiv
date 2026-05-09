@@ -1,0 +1,33 @@
+# TeX Live installer profile for texlive-arxiv.
+#
+# __TEXDIR__ is replaced by /opt/texlive-arxiv/versions/<year> by the helper.
+# This is intentionally close to a full non-GUI TeX Live installation:
+# install the full scheme, skip source/doc payloads to reduce disk use, and keep
+# tlmgr available for rare emergency package installs.
+
+selected_scheme scheme-full
+TEXDIR __TEXDIR__
+TEXMFCONFIG ~/.texlive-arxiv/texmf-config
+TEXMFHOME ~/texmf
+TEXMFLOCAL __TEXDIR__/texmf-local
+TEXMFSYSCONFIG __TEXDIR__/texmf-config
+TEXMFSYSVAR __TEXDIR__/texmf-var
+TEXMFVAR ~/.texlive-arxiv/texmf-var
+binary_x86_64-linux 1
+instopt_adjustpath 0
+instopt_adjustrepo 0
+instopt_letter 0
+instopt_portable 0
+instopt_write18_restricted 1
+tlpdbopt_autobackup 0
+tlpdbopt_backupdir tlpkg/backups
+tlpdbopt_create_formats 1
+tlpdbopt_desktop_integration 0
+tlpdbopt_file_assocs 0
+tlpdbopt_generate_updmap 0
+tlpdbopt_install_docfiles 0
+tlpdbopt_install_srcfiles 0
+tlpdbopt_post_code 1
+tlpdbopt_sys_bin /usr/local/bin
+tlpdbopt_sys_info /usr/local/share/info
+tlpdbopt_sys_man /usr/local/share/man
